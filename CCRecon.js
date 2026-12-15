@@ -13,7 +13,7 @@ const CARD_SCHEMES = {
 };
 let appState = {
   workBook: null,
-  sessionStore: null,
+  reconcilliationData: null,
   results: [],
   sessionType: CARD_SCHEMES.VISA,
   resultsWorkBook: null,
@@ -81,57 +81,7 @@ function sortPendingPayments(unmatchingPayments) {
   return unmatchingPayments.sort(comparePendingPayments);
 }
 
-// function exportToExcel(result, date, cardScheme) {
-//   const workbook = XLSX.utils.book_new();
-//   const sortedResult = sortMatching(result);
 
-//   const flattenedMatching = sortedResult.map((row) => ({
-//     Date: toDateKey(
-//       excelSerialToDate(row.payment["Transaction Date DD:MM:YYYY"]),
-//     ),
-//     Card_number: row.payment["Card Number"],
-//     Authorization_Code: row.payment["Authorization Code"],
-//     Channel: row.payment.Channel,
-//     Payment_amount: row.payment["Transaction Amount"],
-//     Posting_amount: row.revenue["PRINT_CASHIER_CREDIT"],
-//     Variance:
-//       +row.revenue["PRINT_CASHIER_CREDIT"] - +row.payment["Transaction Amount"],
-//   }));
-
-//   const flattenedUnmatchingPayments = result.unmatchingPayments.map((row) => ({
-//     paymentDate: toDateKey(
-//       excelSerialToDate(row["Transaction Date DD:MM:YYYY"]),
-//     ),
-//     Card_numberr: row["Card Number"],
-//     Authorization_Codee: row["Authorization Code"],
-//     Channell: row.Channel,
-//     Paymentt_amount: row["Transaction Amount"],
-//     "": "",
-//   }));
-
-//   const flattenedunmatchingRevenue = result.unmatchingJournal.map((row) => ({
-//     posted_on: row[["BUSINESS_DATE"]],
-//     posting: row["PRINT_CASHIER_CREDIT"],
-//   }));
-
-//   const flattenedData = [
-//     ...flattenedMatching,
-//     "",
-//     "",
-//     "",
-//     ...flattenedUnmatchingPayments,
-//     "",
-//     ...flattenedunmatchingRevenue,
-//   ];
-//   console.log(flattenedData);
-//   const worksheet = XLSX.utils.json_to_sheet(flattenedData);
-//   XLSX.utils.book_append_sheet(
-//     workbook,
-//     worksheet,
-//     toDateKey(excelSerialToDate(date)),
-//   );
-//   XLSX.writeFile(workbook, `CC Recon: ${cardScheme}.xlsx`);
-// }
 
 function removeCorrections(postings) {
   const correctionIndex = new Set();
@@ -187,7 +137,7 @@ function matchTransactions(postings, payments) {
 
 class pendingTransactionsStore {
   #fileHandle;
-  #data;
+  #pendingData;
   #deletedTransactions = {
     payments: [],
     postings: [],
@@ -197,10 +147,19 @@ class pendingTransactionsStore {
       throw new Error(`invalid ${itemType}, index: ${index}`);
     }
   }
+  #setLimit(){
+    const maxDeletedLimit = 50
+    for(let key in this.#deletedTransactions){
+      const group = this.#deletedTransactions[key]
+      if (!Array.isArray(group)) continue
+          if(group.length >= maxDeletedLimit)
+        group.splice(0, group.length - maxDeletedLimit)
+    } 
+  }
 
   constructor(fileHandle, data) {
     this.#fileHandle = fileHandle;
-    this.#data = {
+    this.#pendingData = {
       previousPayments: [...data.previousPayments],
       previousPostings: [...data.previousPostings],
     };
@@ -220,7 +179,7 @@ class pendingTransactionsStore {
         !Array.isArray(data.previousPayments)
       ) {
         throw new Error(
-          "file must contain previousPayments and previousTransactions arrays",
+          "file must contain previousPayments and previousPostings arrays",
         );
       }
 
@@ -233,33 +192,33 @@ class pendingTransactionsStore {
   }
 
   getPayments() {
-    return structuredClone(this.#data.previousPayments);
+    return structuredClone(this.#pendingData.previousPayments);
   }
 
   getPostings() {
-    return structuredClone(this.#data.previousPostings);
+    return structuredClone(this.#pendingData.previousPostings);
   }
 
   update(result) {
-    this.#data.previousPayments = [...result.unmatchingPayments];
-    this.#data.previousPostings = [...result.unmatchingJournal];
+    this.#pendingData.previousPayments = [...result.unmatchingPayments];
+    this.#pendingData.previousPostings = [...result.unmatchingJournal];
   }
 
   removePayment(index) {
-    this.#ValidateIndex(index, this.#data.previousPayments, "payment");
+    this.#ValidateIndex(index, this.#pendingData.previousPayments, "payment");
 
-    const [payment] = this.#data.previousPayments.splice(index, 1);
+    const [payment] = this.#pendingData.previousPayments.splice(index, 1);
     this.#deletedTransactions.payments.push(payment);
-
+    this.#setLimit()
     return payment;
   }
 
   removePosting(index) {
-    this.#ValidateIndex(index, this.#data.previousPostings, "posting");
+    this.#ValidateIndex(index, this.#pendingData.previousPostings, "posting");
 
-    const [posting] = this.#data.previousPostings.splice(index, 1);
+    const [posting] = this.#pendingData.previousPostings.splice(index, 1);
     this.#deletedTransactions.postings.push(posting);
-
+    this.#setLimit()
     return posting;
   }
 
@@ -274,7 +233,7 @@ class pendingTransactionsStore {
     const writable = await this.#fileHandle.createWritable();
 
     try {
-      await writable.write(JSON.stringify(this.#data, null, 2));
+      await writable.write(JSON.stringify(this.#pendingData, null, 2));
     } finally {
       await writable.close();
     }
@@ -299,7 +258,7 @@ class pendingTransactionsStore {
     const writable = await backUpHandle.createWritable();
 
     try {
-      await writable.write(JSON.stringify(this.#data, null, 2));
+      await writable.write(JSON.stringify(this.#pendingData, null, 2));
     } finally {
       await writable.close();
     }
@@ -366,43 +325,43 @@ class Workbook {
     if (!journalRows || !merchantRows) {
       throw new Error(`one or more recon sheet is unavaliable`);
     }
-    const selectedPaymentDate = merchantInstance.#sheet.filter(
+    const PaymentsForDate = merchantInstance.#sheet.filter(
       (requestedDay) => requestedDay["Posting Date DD:MM:YYYY"] == paymentDate,
     );
-    if (selectedPaymentDate.length === 0) {
+    if (PaymentsForDate.length === 0) {
       throw new Error(`could not get date: ${paymentDate}`);
     }
-    const posPaymentsForScheme = selectedPaymentDate.filter((card) =>
+    const schemePaymentsForDate = PaymentsForDate.filter((card) =>
       includesText(card["Card Type"], cardScheme),
     ); // added by user
-    const ECOMPaymentsForScheme = selectedPaymentDate
+    const ECOMPaymentsForScheme = PaymentsForDate
       .filter((transaction) => includesText(transaction["Channel"], "ECOM"))
       .filter((card) => includesText(card["Card Type"], cardScheme)); //added by user
 
-    const POSPayments = posPaymentsForScheme.filter(
+    const reconPosPayments = schemePaymentsForDate.filter(
       (transaction) =>
         includesText(transaction["Channel"], "POS") ||
         (includesText(transaction["Channel"], "ECOM") &&
           includesText(transaction["Transaction Type"], "CREDIT")),
     );
 
-    const parsedPaymentDate = excelSerialToDate(+paymentDate);
-    if (!parsedPaymentDate) return;
+    const parsedMerchantDate = excelSerialToDate(+paymentDate);
+    if (!parsedMerchantDate) return;
     const manualSettelmentWindow = 3;
     const MicrosSettelmentWindow = 1;
-    const manualPostingDate = new Date(
-      parsedPaymentDate.getTime() -
+    const foSerialDate = new Date(
+      parsedMerchantDate.getTime() -
         manualSettelmentWindow * MILLISECONDS_PER_DAY,
     );
-    const microsPostingDate = new Date(
-      parsedPaymentDate.getTime() -
+    const microsSerialDate = new Date(
+      parsedMerchantDate.getTime() -
         MicrosSettelmentWindow * MILLISECONDS_PER_DAY,
     );
-    const Manual = journalInstance.#sheet
+    const manualPostingsForDate = journalInstance.#sheet
       .filter(
         (manualPosting) =>
           toDateKey(manualPosting["BUSINESS_DATE"]) ===
-          toDateKey(manualPostingDate),
+          toDateKey(foSerialDate),
       )
       .filter((transaction) => includesText(transaction["TRX_DESC"], "MANUAL"))
       .filter(
@@ -414,15 +373,15 @@ class Workbook {
           ),
       );
 
-    const Micros = journalInstance.#sheet
+    const microsPostingsForDate = journalInstance.#sheet
       .filter(
         (POSPosting) =>
           toDateKey(POSPosting["BUSINESS_DATE"]) ==
-          toDateKey(microsPostingDate),
+          toDateKey(microsSerialDate),
       )
       .filter((transaction) => includesText(transaction["TRX_DESC"], "POS"));
 
-    return { Manual, Micros, POSPayments, paymentDate };
+    return { manualPostingsForDate,microsPostingsForDate, reconPosPayments, paymentDate };
   }
 }
 
@@ -459,10 +418,10 @@ class ReconciliationSession {
 
     const allPayments = [
       ...this.#store.getPayments(),
-      ...reconData.POSPayments,
+      ...reconData.reconPosPayments,
     ];
 
-    const currentPostings = [...reconData.Manual, ...reconData.Micros];
+    const currentPostings = [...reconData.manualPostingsForDate, ...reconData.microsPostingsForDate];
 
     const reconJournal = [
       ...removeCorrections(currentPostings),
@@ -600,8 +559,8 @@ class ExcelExporter {
 }
 
 async function getWorkBooks() {
-  const Journal = await Workbook.create("./excel/Journal.xlsx");
-  const Merchant = await Workbook.create("./excel/Merchant September.xlsx");
+  const Journal = await Workbook.create("./excel/Journal.xlsx"); //will be uploaded by user later
+  const Merchant = await Workbook.create("./excel/Merchant September.xlsx"); //will be uploaded by user later
   Journal.getReconSheet();
   Merchant.getReconSheet();
   return { Journal, Merchant };
@@ -615,7 +574,7 @@ async function openSession(fileHandle, data) {
     data.Journal,
     data.Merchant,
     fileHandle,
-    CARD_SCHEMES.VISA,
+    CARD_SCHEMES.VISA, // will be selected by the user later
   );
 }
 
@@ -638,7 +597,7 @@ document.addEventListener("click", async (e) => {
           },
         ],
       });
-      appState.sessionStore = await openSession(handle, appState.workBook);
+      appState.reconcilliationData = await openSession(handle, appState.workBook);
     } catch (error) {
       console.error(error.message);
     }
@@ -654,7 +613,7 @@ document.addEventListener("click", async (e) => {
   const selectDate = target.closest('[data-select="date"]');
 
   if (selectDate) {
-    if (!appState.sessionStore || !appState.workBook) {
+    if (!appState.reconcilliationData || !appState.workBook) {
       throw new Error("please upload all files");
     }
     const dateListNoDuplicates = new Set();
@@ -689,7 +648,7 @@ document.addEventListener("click", async (e) => {
     if (!checkedDate) {
       throw new Error("Please select a reconciliation date");
     }
-    appState.results = appState.sessionStore.perform(
+    appState.results = appState.reconcilliationData.perform(
       checkedDate.dataset.excelSerial,
     );
     appState.resultsWorkBook.appendResult(
@@ -739,3 +698,4 @@ document.addEventListener("click", async (e) => {
   }
 
 });
+
