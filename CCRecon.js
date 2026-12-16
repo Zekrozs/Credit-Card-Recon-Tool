@@ -81,8 +81,6 @@ function sortPendingPayments(unmatchingPayments) {
   return unmatchingPayments.sort(comparePendingPayments);
 }
 
-
-
 function removeCorrections(postings) {
   const correctionIndex = new Set();
   postings.forEach((posting, index) => {
@@ -137,32 +135,29 @@ function matchTransactions(postings, payments) {
 
 class pendingTransactionsStore {
   #fileHandle;
-  #pendingData;
-  #deletedTransactions = {
-    payments: [],
-    postings: [],
-  };
+  #dataStore;
+  // #deletedTransactions = {
+  //   payments: [],
+  //   postings: [],
+  // };
   #ValidateIndex(index, items, itemType) {
     if (!Number.isInteger(index) || index < 0 || index >= items.length) {
       throw new Error(`invalid ${itemType}, index: ${index}`);
     }
   }
-  #setLimit(){
-    const maxDeletedLimit = 50
-    for(let key in this.#deletedTransactions){
-      const group = this.#deletedTransactions[key]
-      if (!Array.isArray(group)) continue
-          if(group.length >= maxDeletedLimit)
-        group.splice(0, group.length - maxDeletedLimit)
-    } 
+  #setLimit() {
+    const maxDeletedLimit = 50;
+    for (let key in this.#dataStore.deletedTransactions) {
+      const group = this.#dataStore.deletedTransactions[key];
+      if (!Array.isArray(group)) continue;
+      if (group.length > maxDeletedLimit)
+        group.splice(0, group.length - maxDeletedLimit);
+    }
   }
 
   constructor(fileHandle, data) {
     this.#fileHandle = fileHandle;
-    this.#pendingData = {
-      previousPayments: [...data.previousPayments],
-      previousPostings: [...data.previousPostings],
-    };
+    this.#dataStore = data;
   }
   static async load(fileHandle) {
     if (!fileHandle) {
@@ -174,12 +169,13 @@ class pendingTransactionsStore {
       const text = await file.text();
       const data = await JSON.parse(text);
 
-      if (
-        !Array.isArray(data.previousPostings) ||
-        !Array.isArray(data.previousPayments)
-      ) {
+      const pendingObjHasValues =
+        Object.values(data.pendingTransactions).length > 0;
+      const deletedObjHasValues =
+        Object.values(data.deletedTransactions).length > 0;
+      if (!pendingObjHasValues || !deletedObjHasValues) {
         throw new Error(
-          "file must contain previousPayments and previousPostings arrays",
+          "file must contain pending data and deleted data arrays",
         );
       }
 
@@ -192,33 +188,51 @@ class pendingTransactionsStore {
   }
 
   getPayments() {
-    return structuredClone(this.#pendingData.previousPayments);
+    return structuredClone(
+      this.#dataStore.pendingTransactions.previousPayments,
+    );
   }
 
   getPostings() {
-    return structuredClone(this.#pendingData.previousPostings);
+    return structuredClone(
+      this.#dataStore.pendingTransactions.previousPostings,
+    );
   }
 
   update(result) {
-    this.#pendingData.previousPayments = [...result.unmatchingPayments];
-    this.#pendingData.previousPostings = [...result.unmatchingJournal];
+    this.#dataStore.pendingTransactions.previousPayments = [
+      ...result.unmatchingPayments,
+    ];
+    this.#dataStore.pendingTransactions.previousPostings = [
+      ...result.unmatchingJournal,
+    ];
   }
 
   removePayment(index) {
-    this.#ValidateIndex(index, this.#pendingData.previousPayments, "payment");
+    this.#ValidateIndex(
+      index,
+      this.#dataStore.pendingTransactions.previousPayments,
+      "payment",
+    );
 
-    const [payment] = this.#pendingData.previousPayments.splice(index, 1);
-    this.#deletedTransactions.payments.push(payment);
-    this.#setLimit()
+    const [payment] =
+      this.#dataStore.pendingTransactions.previousPayments.splice(index, 1);
+    this.#dataStore.deletedTransactions.payments.push(payment);
+    this.#setLimit();
     return payment;
   }
 
   removePosting(index) {
-    this.#ValidateIndex(index, this.#pendingData.previousPostings, "posting");
+    this.#ValidateIndex(
+      index,
+      this.#dataStore.pendingTransactions.previousPostings,
+      "posting",
+    );
 
-    const [posting] = this.#pendingData.previousPostings.splice(index, 1);
-    this.#deletedTransactions.postings.push(posting);
-    this.#setLimit()
+    const [posting] =
+      this.#dataStore.pendingTransactions.previousPostings.splice(index, 1);
+    this.#dataStore.deletedTransactions.postings.push(posting);
+    this.#setLimit();
     return posting;
   }
 
@@ -233,7 +247,7 @@ class pendingTransactionsStore {
     const writable = await this.#fileHandle.createWritable();
 
     try {
-      await writable.write(JSON.stringify(this.#pendingData, null, 2));
+      await writable.write(JSON.stringify(this.#dataStore, null, 2));
     } finally {
       await writable.close();
     }
@@ -258,11 +272,12 @@ class pendingTransactionsStore {
     const writable = await backUpHandle.createWritable();
 
     try {
-      await writable.write(JSON.stringify(this.#pendingData, null, 2));
+      await writable.write(JSON.stringify(this.#dataStore, null, 2));
+      console.log(`${backUpHandle.name} backed up`);
+      return true;
     } finally {
       await writable.close();
     }
-    console.log(`${backUpHandle.name} backed up`);
   }
 }
 class Workbook {
@@ -334,9 +349,9 @@ class Workbook {
     const schemePaymentsForDate = PaymentsForDate.filter((card) =>
       includesText(card["Card Type"], cardScheme),
     ); // added by user
-    const ECOMPaymentsForScheme = PaymentsForDate
-      .filter((transaction) => includesText(transaction["Channel"], "ECOM"))
-      .filter((card) => includesText(card["Card Type"], cardScheme)); //added by user
+    const ECOMPaymentsForScheme = PaymentsForDate.filter((transaction) =>
+      includesText(transaction["Channel"], "ECOM"),
+    ).filter((card) => includesText(card["Card Type"], cardScheme)); //added by user
 
     const reconPosPayments = schemePaymentsForDate.filter(
       (transaction) =>
@@ -360,8 +375,7 @@ class Workbook {
     const manualPostingsForDate = journalInstance.#sheet
       .filter(
         (manualPosting) =>
-          toDateKey(manualPosting["BUSINESS_DATE"]) ===
-          toDateKey(foSerialDate),
+          toDateKey(manualPosting["BUSINESS_DATE"]) === toDateKey(foSerialDate),
       )
       .filter((transaction) => includesText(transaction["TRX_DESC"], "MANUAL"))
       .filter(
@@ -376,12 +390,16 @@ class Workbook {
     const microsPostingsForDate = journalInstance.#sheet
       .filter(
         (POSPosting) =>
-          toDateKey(POSPosting["BUSINESS_DATE"]) ==
-          toDateKey(microsSerialDate),
+          toDateKey(POSPosting["BUSINESS_DATE"]) == toDateKey(microsSerialDate),
       )
       .filter((transaction) => includesText(transaction["TRX_DESC"], "POS"));
 
-    return { manualPostingsForDate,microsPostingsForDate, reconPosPayments, paymentDate };
+    return {
+      manualPostingsForDate,
+      microsPostingsForDate,
+      reconPosPayments,
+      paymentDate,
+    };
   }
 }
 
@@ -421,7 +439,10 @@ class ReconciliationSession {
       ...reconData.reconPosPayments,
     ];
 
-    const currentPostings = [...reconData.manualPostingsForDate, ...reconData.microsPostingsForDate];
+    const currentPostings = [
+      ...reconData.manualPostingsForDate,
+      ...reconData.microsPostingsForDate,
+    ];
 
     const reconJournal = [
       ...removeCorrections(currentPostings),
@@ -445,7 +466,7 @@ class ReconciliationSession {
     return this.#store.save();
   }
 
-  backup() {
+  backUp() {
     return this.#store.backUp();
   }
   getSessionType() {
@@ -597,7 +618,10 @@ document.addEventListener("click", async (e) => {
           },
         ],
       });
-      appState.reconcilliationData = await openSession(handle, appState.workBook);
+      appState.reconcilliationData = await openSession(
+        handle,
+        appState.workBook,
+      );
     } catch (error) {
       console.error(error.message);
     }
@@ -642,6 +666,7 @@ document.addEventListener("click", async (e) => {
     // const dates = [
     //   46269, 46270, 46271, 46272, 46273, 46274, 46275, 46276, 46277, 46278,
     // ];
+    await appState.reconcilliationData.backUp();
     const checkedDate = document.querySelector(
       'input[name="listItemDate"]:checked',
     );
@@ -653,7 +678,7 @@ document.addEventListener("click", async (e) => {
     );
     appState.resultsWorkBook.appendResult(
       appState.results,
-      checkedDate.dataset.excelSerial
+      checkedDate.dataset.excelSerial,
     );
     console.log("Reconcilliation done. Result:");
     console.log(appState.results);
@@ -662,6 +687,7 @@ document.addEventListener("click", async (e) => {
   const downloadResultButton = target.closest('[data-download="results"]');
 
   if (downloadResultButton) {
+    appState.reconcilliationData.save();
     appState.resultsWorkBook.save();
   }
 
@@ -696,6 +722,4 @@ document.addEventListener("click", async (e) => {
       }
     }
   }
-
 });
-
