@@ -101,13 +101,35 @@ function removeCorrections(postings) {
   return postings.filter((_, index) => !correctionIndex.has(index));
 }
 
-function checkDeletionReason(reason) {
-  const deletionReasonRegex = /^(?=.{5,50}$)\S(?:.*\S)?$/;
+function validateDeletionReason(reason) {
+  const deletionReasonRegex = /^(?=.{5,50}$)\S(?:.*\S)?\s*$/;
+
   if (typeof reason !== "string" || !deletionReasonRegex.test(reason)) {
     throw new Error(
-      "Deletion reason must be between 5 and 50 characters and cannot start with spaces",
+      "Deletion reason must be between 5 and 50 characters, cannot start with spaces, and cannot contain only spaces",
     );
   }
+
+  return reason;
+}
+
+function getDeletionReason() {
+  const reason = prompt("Please specify the deletion reason.");
+
+  if (reason === null) {
+    throw new Error('deletion operation cancelled')
+  }
+
+  return validateDeletionReason(reason);
+}
+
+function pushDeletedData(transactionType, typeData, reason) {
+  const deletionDate = new Date().toLocaleDateString();
+  const deletionData = {};
+  deletionData.Deleted_on = deletionDate;
+  deletionData.Deletion_reason = reason;
+  deletionData[transactionType] = typeData;
+  return deletionData;
 }
 
 function matchTransactions(postings, payments) {
@@ -223,16 +245,16 @@ class pendingTransactionsStore {
       this.#dataStore.pendingTransactions.previousPayments,
       "payment",
     );
-    const deletionReason = prompt("please specify the deletion reason.");
-    checkDeletionReason(deletionReason);
-    const deletionDate = new Date().toLocaleDateString();
+    const deletionReason = getDeletionReason();
+
     const [payment] =
       this.#dataStore.pendingTransactions.previousPayments.splice(index, 1);
-    const deletionData = {};
-    deletionData.Deleted_on = deletionDate;
-    deletionData.Deletion_reason = deletionReason;
-    deletionData.payment = payment;
-    this.#dataStore.deletedTransactions.payments.push(deletionData);
+    const deletedTransactionInfo = pushDeletedData(
+      "payment",
+      payment,
+      deletionReason,
+    );
+    this.#dataStore.deletedTransactions.payments.push(deletedTransactionInfo);
     this.#setLimit();
     console.log("payment deleted. It will reflect in the next day");
 
@@ -245,16 +267,17 @@ class pendingTransactionsStore {
       this.#dataStore.pendingTransactions.previousPostings,
       "posting",
     );
-    const deletionReason = prompt("please specify the deletion reason.");
-    checkDeletionReason(deletionReason);
-    const deletionDate = new Date().toLocaleDateString();
+    const deletionReason = getDeletionReason();
+
     const [posting] =
       this.#dataStore.pendingTransactions.previousPostings.splice(index, 1);
-    const deletionData = {};
-    deletionData.Deleted_on = deletionDate;
-    deletionData.Deletion_reason = deletionReason;
-    deletionData.posting = posting;
-    this.#dataStore.deletedTransactions.postings.push(deletionData);
+
+    const deletedTransactionInfo = pushDeletedData(
+      "posting",
+      posting,
+      deletionReason,
+    );
+    this.#dataStore.deletedTransactions.postings.push(deletedTransactionInfo);
     this.#setLimit();
     console.log("Posting deleted. It will reflect in the next day");
     return posting;
