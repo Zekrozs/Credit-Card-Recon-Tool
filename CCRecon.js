@@ -101,6 +101,15 @@ function removeCorrections(postings) {
   return postings.filter((_, index) => !correctionIndex.has(index));
 }
 
+function checkDeletionReason(reason) {
+  const deletionReasonRegex = /^(?=.{5,50}$)\S(?:.*\S)?$/;
+  if (typeof reason !== "string" || !deletionReasonRegex.test(reason)) {
+    throw new Error(
+      "Deletion reason must be between 5 and 50 characters and cannot start with spaces",
+    );
+  }
+}
+
 function matchTransactions(postings, payments) {
   let usedJournalTransactions = new Set();
   const matchingTransactions = [];
@@ -214,11 +223,19 @@ class pendingTransactionsStore {
       this.#dataStore.pendingTransactions.previousPayments,
       "payment",
     );
-
+    const deletionReason = prompt("please specify the deletion reason.");
+    checkDeletionReason(deletionReason);
+    const deletionDate = new Date().toLocaleDateString();
     const [payment] =
       this.#dataStore.pendingTransactions.previousPayments.splice(index, 1);
-    this.#dataStore.deletedTransactions.payments.push(payment);
+    const deletionData = {};
+    deletionData.Deleted_on = deletionDate;
+    deletionData.Deletion_reason = deletionReason;
+    deletionData.payment = payment;
+    this.#dataStore.deletedTransactions.payments.push(deletionData);
     this.#setLimit();
+    console.log("payment deleted. It will reflect in the next day");
+
     return payment;
   }
 
@@ -228,11 +245,18 @@ class pendingTransactionsStore {
       this.#dataStore.pendingTransactions.previousPostings,
       "posting",
     );
-
+    const deletionReason = prompt("please specify the deletion reason.");
+    checkDeletionReason(deletionReason);
+    const deletionDate = new Date().toLocaleDateString();
     const [posting] =
       this.#dataStore.pendingTransactions.previousPostings.splice(index, 1);
-    this.#dataStore.deletedTransactions.postings.push(posting);
+    const deletionData = {};
+    deletionData.Deleted_on = deletionDate;
+    deletionData.Deletion_reason = deletionReason;
+    deletionData.posting = posting;
+    this.#dataStore.deletedTransactions.postings.push(deletionData);
     this.#setLimit();
+    console.log("Posting deleted. It will reflect in the next day");
     return posting;
   }
 
@@ -680,7 +704,9 @@ document.addEventListener("click", async (e) => {
       appState.results,
       checkedDate.dataset.excelSerial,
     );
-    console.log("Reconcilliation done. Result:");
+    console.log(
+      `${toDateKey(excelSerialToDate(checkedDate.dataset.excelSerial))} Reconcilliation done. Result:`,
+    );
     console.log(appState.results);
   }
 
