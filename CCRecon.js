@@ -117,18 +117,41 @@ function getDeletionReason() {
   const reason = prompt("Please specify the deletion reason.");
 
   if (reason === null) {
-    throw new Error('deletion operation cancelled')
+    throw new Error("deletion operation cancelled");
   }
 
   return validateDeletionReason(reason);
 }
 
-function pushDeletedData(transactionType, typeData, reason) {
+function validateRestorationReason(reason) {
+  const restorationReasonRegex = /^(?=.{5,50}$)\S(?:.*\S)?\s*$/;
+
+  if (typeof reason !== "string" || !restorationReasonRegex.test(reason)) {
+    throw new Error(
+      "Restoration reason must be between 5 and 50 characters, cannot start with spaces, and cannot contain only spaces",
+    );
+  }
+
+  return reason;
+}
+function getRestoredReason() {
+  const reason = prompt("Please specify the restoration reason.");
+
+  if (reason === null) {
+    throw new Error("restoration operation cancelled");
+  }
+
+  return validateRestorationReason(reason);
+}
+
+function archiveDeletedData(transactionType, typeData, reason) {
   const deletionDate = new Date().toLocaleDateString();
   const deletionData = {};
   deletionData.Deleted_on = deletionDate;
   deletionData.Deletion_reason = reason;
-  deletionData[transactionType] = typeData;
+  deletionData["Transaction"] = typeData;
+  deletionData.Transaction_type = transactionType;
+  deletionData.Deletion_ID = crypto.randomUUID();
   return deletionData;
 }
 
@@ -167,10 +190,6 @@ function matchTransactions(postings, payments) {
 class pendingTransactionsStore {
   #fileHandle;
   #dataStore;
-  // #deletedTransactions = {
-  //   payments: [],
-  //   postings: [],
-  // };
   #ValidateIndex(index, items, itemType) {
     if (!Number.isInteger(index) || index < 0 || index >= items.length) {
       throw new Error(`invalid ${itemType}, index: ${index}`);
@@ -199,6 +218,40 @@ class pendingTransactionsStore {
       const file = await fileHandle.getFile();
       const text = await file.text();
       const data = await JSON.parse(text);
+
+      if (
+        !data.pendingTransactions ||
+        typeof data.pendingTransactions !== "object"
+      ) {
+        throw new Error("missing pendingTransactions object");
+      }
+      if (
+        !data.deletedTransactions ||
+        typeof data.deletedTransactions !== "object"
+      ) {
+        throw new Error("missing deletedTransactions object");
+      }
+
+      if (!Array.isArray(data.pendingTransactions.previousPayments)) {
+        data.pendingTransactions.previousPayments = [];
+      }
+      if (!Array.isArray(data.pendingTransactions.previousPostings)) {
+        data.pendingTransactions.previousPostings = [];
+      }
+      if (!Array.isArray(data.deletedTransactions.payments)) {
+        data.deletedTransactions.payments = [];
+      }
+      if (!Array.isArray(data.deletedTransactions.postings)) {
+        data.deletedTransactions.postings = [];
+      }
+
+      if (!Array.isArray(data.pendingTransactions.restoredTransactions)) {
+        data.pendingTransactions.restoredTransactions = Array.isArray(
+          data.restoredTransactions,
+        )
+          ? data.restoredTransactions
+          : [];
+      }
 
       const pendingObjHasValues =
         Object.values(data.pendingTransactions).length > 0;
@@ -249,7 +302,7 @@ class pendingTransactionsStore {
 
     const [payment] =
       this.#dataStore.pendingTransactions.previousPayments.splice(index, 1);
-    const deletedTransactionInfo = pushDeletedData(
+    const deletedTransactionInfo = archiveDeletedData(
       "payment",
       payment,
       deletionReason,
@@ -272,7 +325,7 @@ class pendingTransactionsStore {
     const [posting] =
       this.#dataStore.pendingTransactions.previousPostings.splice(index, 1);
 
-    const deletedTransactionInfo = pushDeletedData(
+    const deletedTransactionInfo = archiveDeletedData(
       "posting",
       posting,
       deletionReason,
@@ -281,6 +334,57 @@ class pendingTransactionsStore {
     this.#setLimit();
     console.log("Posting deleted. It will reflect in the next day");
     return posting;
+  }
+
+  restoreDeletedTransaction(id, group) {
+    const restorationReason = getRestoredReason();
+    if (group !== "payments" && group !== "postings") {
+      throw new Error(
+        `Invalid group: ${group}. Must be 'payments' or 'postings'.`,
+      );
+    }
+
+    const deletedGroup = this.#dataStore.deletedTransactions[group];
+    if (!Array.isArray(deletedGroup)) {
+      throw new Error(
+        `Deleted transaction group ${group} is missing or invalid`,
+      );
+    }
+    
+    const transactionIndex = deletedGroup.findIndex(
+      (transaction) => transaction.Deletion_ID === id,
+    );
+    if (transactionIndex === -1) {
+      throw new Error(`Transaction with ID ${id} not found in ${group}`);
+    }
+    
+    const [restoredTransaction] = deletedGroup.splice(transactionIndex, 1);
+    restoredTransaction.Restoration_reason = restorationReason;
+    restoredTransaction.Restored_on = new Date().toLocaleDateString();
+
+    if (!Array.isArray(this.#dataStore.restoredTransactions)) {
+      this.#dataStore.restoredTransactions = [];
+    }
+    this.#dataStore.restoredTransactions.push(restoredTransaction);
+
+    if (
+      group === "payments" &&
+      restoredTransaction.Transaction_type === "payment"
+    ) {
+      this.#dataStore.pendingTransactions.previousPayments.push(
+        restoredTransaction.Transaction,
+      );
+    } else if (
+      group === "postings" &&
+      restoredTransaction.Transaction_type === "posting"
+    ) {
+      this.#dataStore.pendingTransactions.previousPostings.push(
+        restoredTransaction.Transaction,
+      );
+    }
+
+    console.log(`Transaction with ID ${id} restored from ${group}`);
+    return restoredTransaction;
   }
 
   async save() {
@@ -508,6 +612,9 @@ class ReconciliationSession {
 
   removePayment(index) {
     return this.#store.removePayment(index);
+  }
+  restoreDeletedTransaction(id, group) {
+    return this.#store.restoreDeletedTransaction(id, group);
   }
   save() {
     return this.#store.save();
