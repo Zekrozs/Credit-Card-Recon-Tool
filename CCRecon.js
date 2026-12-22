@@ -144,6 +144,46 @@ function getRestoredReason() {
   return validateRestorationReason(reason);
 }
 
+function ensurePendingTransactionId(transaction, usedIds = new Set()) {
+  if (!transaction || typeof transaction !== "object") return transaction;
+
+  if (
+    typeof transaction.Pending_ID !== "string" ||
+    !transaction.Pending_ID ||
+    usedIds.has(transaction.Pending_ID)
+  ) {
+    let pendingId;
+    do {
+      pendingId = crypto.randomUUID();
+    } while (usedIds.has(pendingId));
+
+    transaction.Pending_ID = pendingId;
+  }
+
+  usedIds.add(transaction.Pending_ID);
+  return transaction;
+}
+
+function ensurePendingTransactionIds(transactions, usedIds = new Set()) {
+  if (!Array.isArray(transactions)) return;
+
+  transactions.forEach((transaction) => {
+    ensurePendingTransactionId(transaction, usedIds);
+  });
+}
+
+function ensureMissingPendingTransactionId(transaction, usedIds = new Set()) {
+  if (!transaction || typeof transaction !== "object") return transaction;
+
+  if (typeof transaction.Pending_ID !== "string" || !transaction.Pending_ID) {
+    ensurePendingTransactionId(transaction, usedIds);
+  } else {
+    usedIds.add(transaction.Pending_ID);
+  }
+
+  return transaction;
+}
+
 function archiveDeletedData(transactionType, typeData, reason) {
   const deletionDate = new Date().toLocaleDateString();
   const deletionData = {};
@@ -196,7 +236,7 @@ class pendingTransactionsStore {
     }
   }
   #setLimit() {
-    const maxDeletedLimit = 50;
+    const maxDeletedLimit = 200;
     for (let key in this.#dataStore.deletedTransactions) {
       const group = this.#dataStore.deletedTransactions[key];
       if (!Array.isArray(group)) continue;
@@ -245,13 +285,38 @@ class pendingTransactionsStore {
         data.deletedTransactions.postings = [];
       }
 
-      if (!Array.isArray(data.pendingTransactions.restoredTransactions)) {
-        data.pendingTransactions.restoredTransactions = Array.isArray(
-          data.restoredTransactions,
-        )
-          ? data.restoredTransactions
-          : [];
+      if (!Array.isArray(data.restoredTransactions)) {
+        data.restoredTransactions = [];
+      } 
+      delete data.pendingTransactions.restoredTransactions;
+
+      const usedPendingIds = new Set();
+      ensurePendingTransactionIds(
+        data.pendingTransactions.previousPayments,
+        usedPendingIds,
+      );
+      ensurePendingTransactionIds(
+        data.pendingTransactions.previousPostings,
+        usedPendingIds,
+      );
+
+      for (const group of ["payments", "postings"]) {
+        data.deletedTransactions[group].forEach((deletedTransaction) => {
+          ensureMissingPendingTransactionId(
+            deletedTransaction?.Transaction,
+            usedPendingIds,
+          );
+        });
       }
+
+      data.restoredTransactions.forEach(
+        (restoredTransaction) => {
+          ensureMissingPendingTransactionId(
+            restoredTransaction?.Transaction,
+            usedPendingIds,
+          );
+        },
+      );
 
       const pendingObjHasValues =
         Object.values(data.pendingTransactions).length > 0;
@@ -290,18 +355,38 @@ class pendingTransactionsStore {
     this.#dataStore.pendingTransactions.previousPostings = [
       ...result.unmatchingJournal,
     ];
+
+    const usedPendingIds = new Set();
+    ensurePendingTransactionIds(
+      this.#dataStore.pendingTransactions.previousPayments,
+      usedPendingIds,
+    );
+    ensurePendingTransactionIds(
+      this.#dataStore.pendingTransactions.previousPostings,
+      usedPendingIds,
+    );
   }
 
-  removePayment(index) {
-    this.#ValidateIndex(
-      index,
-      this.#dataStore.pendingTransactions.previousPayments,
-      "payment",
-    );
+  removePayment(id) {
     const deletionReason = getDeletionReason();
+    const index =
+      this.#dataStore.pendingTransactions.previousPayments.findIndex(
+        (payment) => payment.Pending_ID === id,
+      );
 
+    if (index === -1) {
+      throw new Error(`Payment with ID ${id} not found in pending payments`);
+    }
     const [payment] =
       this.#dataStore.pendingTransactions.previousPayments.splice(index, 1);
+    ensurePendingTransactionId(
+      payment,
+      new Set(
+        this.#dataStore.pendingTransactions.previousPayments
+          .map((transaction) => transaction.Pending_ID)
+          .filter(Boolean),
+      ),
+    );
     const deletedTransactionInfo = archiveDeletedData(
       "payment",
       payment,
@@ -314,17 +399,27 @@ class pendingTransactionsStore {
     return payment;
   }
 
-  removePosting(index) {
-    this.#ValidateIndex(
-      index,
-      this.#dataStore.pendingTransactions.previousPostings,
-      "posting",
-    );
+  removePosting(id) {
     const deletionReason = getDeletionReason();
+    const index =
+      this.#dataStore.pendingTransactions.previousPostings.findIndex(
+        (posting) => posting.Pending_ID === id,
+      );
 
+    if (index === -1) {
+      throw new Error(`Posting with ID ${id} not found in pending postings`);
+    }
     const [posting] =
       this.#dataStore.pendingTransactions.previousPostings.splice(index, 1);
 
+    ensurePendingTransactionId(
+      posting,
+      new Set(
+        this.#dataStore.pendingTransactions.previousPostings
+          .map((transaction) => transaction.Pending_ID)
+          .filter(Boolean),
+      ),
+    );
     const deletedTransactionInfo = archiveDeletedData(
       "posting",
       posting,
@@ -337,7 +432,6 @@ class pendingTransactionsStore {
   }
 
   restoreDeletedTransaction(id, group) {
-    const restorationReason = getRestoredReason();
     if (group !== "payments" && group !== "postings") {
       throw new Error(
         `Invalid group: ${group}. Must be 'payments' or 'postings'.`,
@@ -350,17 +444,29 @@ class pendingTransactionsStore {
         `Deleted transaction group ${group} is missing or invalid`,
       );
     }
-    
+
     const transactionIndex = deletedGroup.findIndex(
       (transaction) => transaction.Deletion_ID === id,
     );
     if (transactionIndex === -1) {
       throw new Error(`Transaction with ID ${id} not found in ${group}`);
     }
-    
+    const restorationReason = getRestoredReason();
     const [restoredTransaction] = deletedGroup.splice(transactionIndex, 1);
     restoredTransaction.Restoration_reason = restorationReason;
     restoredTransaction.Restored_on = new Date().toLocaleDateString();
+
+    ensureMissingPendingTransactionId(
+      restoredTransaction.Transaction,
+      new Set(
+        [
+          ...this.#dataStore.pendingTransactions.previousPayments,
+          ...this.#dataStore.pendingTransactions.previousPostings,
+        ]
+          .map((transaction) => transaction.Pending_ID)
+          .filter(Boolean),
+      ),
+    );
 
     if (!Array.isArray(this.#dataStore.restoredTransactions)) {
       this.#dataStore.restoredTransactions = [];
