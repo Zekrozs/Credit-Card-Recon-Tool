@@ -287,7 +287,7 @@ class pendingTransactionsStore {
 
       if (!Array.isArray(data.restoredTransactions)) {
         data.restoredTransactions = [];
-      } 
+      }
       delete data.pendingTransactions.restoredTransactions;
 
       const usedPendingIds = new Set();
@@ -309,14 +309,12 @@ class pendingTransactionsStore {
         });
       }
 
-      data.restoredTransactions.forEach(
-        (restoredTransaction) => {
-          ensureMissingPendingTransactionId(
-            restoredTransaction?.Transaction,
-            usedPendingIds,
-          );
-        },
-      );
+      data.restoredTransactions.forEach((restoredTransaction) => {
+        ensureMissingPendingTransactionId(
+          restoredTransaction?.Transaction,
+          usedPendingIds,
+        );
+      });
 
       const pendingObjHasValues =
         Object.values(data.pendingTransactions).length > 0;
@@ -451,6 +449,13 @@ class pendingTransactionsStore {
     if (transactionIndex === -1) {
       throw new Error(`Transaction with ID ${id} not found in ${group}`);
     }
+    const transactionToRestore = deletedGroup[transactionIndex];
+    const expectedType = group === "payments" ? "payment" : "posting";
+    if (transactionToRestore.Transaction_type !== expectedType) {
+      throw new Error(
+        `Transaction type mismatch for ID ${id} in group ${group}`,
+      );
+    }
     const restorationReason = getRestoredReason();
     const [restoredTransaction] = deletedGroup.splice(transactionIndex, 1);
     restoredTransaction.Restoration_reason = restorationReason;
@@ -471,22 +476,28 @@ class pendingTransactionsStore {
     if (!Array.isArray(this.#dataStore.restoredTransactions)) {
       this.#dataStore.restoredTransactions = [];
     }
-    this.#dataStore.restoredTransactions.push(restoredTransaction);
+    try {
+      this.#dataStore.restoredTransactions.push(restoredTransaction);
 
-    if (
-      group === "payments" &&
-      restoredTransaction.Transaction_type === "payment"
-    ) {
-      this.#dataStore.pendingTransactions.previousPayments.push(
-        restoredTransaction.Transaction,
-      );
-    } else if (
-      group === "postings" &&
-      restoredTransaction.Transaction_type === "posting"
-    ) {
-      this.#dataStore.pendingTransactions.previousPostings.push(
-        restoredTransaction.Transaction,
-      );
+      if (group === "payments") {
+        this.#dataStore.pendingTransactions.previousPayments.push(
+          restoredTransaction.Transaction,
+        );
+      } else {
+        this.#dataStore.pendingTransactions.previousPostings.push(
+          restoredTransaction.Transaction,
+        );
+      }
+    } catch (error) {
+      const restoredIndex =
+        this.#dataStore.restoredTransactions.indexOf(restoredTransaction);
+
+      if (restoredIndex !== -1) {
+        this.#dataStore.restoredTransactions.splice(restoredIndex, 1);
+      }
+
+      deletedGroup.splice(transactionIndex, 0, restoredTransaction);
+      throw error;
     }
 
     console.log(`Transaction with ID ${id} restored from ${group}`);
