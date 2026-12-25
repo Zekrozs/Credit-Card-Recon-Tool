@@ -230,11 +230,6 @@ function matchTransactions(postings, payments) {
 class pendingTransactionsStore {
   #fileHandle;
   #dataStore;
-  #ValidateIndex(index, items, itemType) {
-    if (!Number.isInteger(index) || index < 0 || index >= items.length) {
-      throw new Error(`invalid ${itemType}, index: ${index}`);
-    }
-  }
   #setLimit() {
     const maxDeletedLimit = 200;
     for (let key in this.#dataStore.deletedTransactions) {
@@ -242,6 +237,83 @@ class pendingTransactionsStore {
       if (!Array.isArray(group)) continue;
       if (group.length > maxDeletedLimit)
         group.splice(0, group.length - maxDeletedLimit);
+    }
+  }
+  #findPendingIndex(id, transactions, itemType) {
+    const index = transactions.findIndex(
+      (transaction) => transaction.Pending_ID === id,
+    );
+
+    if (index === -1) {
+      throw new Error(`Pending ${itemType} with ID ${id} not found`);
+    }
+
+    return index;
+  }
+  #extractPendingTransaction(index, transactions) {
+    const [transaction] = transactions.splice(index, 1);
+    ensurePendingTransactionId(
+      transaction,
+      new Set(
+        transactions
+          .map((pendingTransaction) => pendingTransaction.Pending_ID)
+          .filter(Boolean),
+      ),
+    );
+    return transaction;
+  }
+  #archiveDeletedTransaction(transactionType, transaction, reason) {
+    const deletedTransactionInfo = archiveDeletedData(
+      transactionType,
+      transaction,
+      reason,
+    );
+    this.#dataStore.deletedTransactions[`${transactionType}s`].push(
+      deletedTransactionInfo,
+    );
+    this.#setLimit();
+  }
+  #findDeletedIndex(id, deletedGroup, group) {
+    const transactionIndex = deletedGroup.findIndex(
+      (transaction) => transaction.Deletion_ID === id,
+    );
+
+    if (transactionIndex === -1) {
+      throw new Error(`Transaction with ID ${id} not found in ${group}`);
+    }
+
+    return transactionIndex;
+  }
+  #validateRestorationType(restoredTransaction, id, group) {
+    const expectedType = group === "payments" ? "payment" : "posting";
+
+    if (restoredTransaction.Transaction_type !== expectedType) {
+      throw new Error(
+        `Transaction type mismatch for ID ${id} in group ${group}`,
+      );
+    }
+  }
+  #addRestoredTransactionToPending(restoredTransaction, group) {
+    ensureMissingPendingTransactionId(
+      restoredTransaction.Transaction,
+      new Set(
+        [
+          ...this.#dataStore.pendingTransactions.previousPayments,
+          ...this.#dataStore.pendingTransactions.previousPostings,
+        ]
+          .map((transaction) => transaction.Pending_ID)
+          .filter(Boolean),
+      ),
+    );
+
+    if (group === "payments") {
+      this.#dataStore.pendingTransactions.previousPayments.push(
+        restoredTransaction.Transaction,
+      );
+    } else {
+      this.#dataStore.pendingTransactions.previousPostings.push(
+        restoredTransaction.Transaction,
+      );
     }
   }
 
@@ -288,7 +360,6 @@ class pendingTransactionsStore {
       if (!Array.isArray(data.restoredTransactions)) {
         data.restoredTransactions = [];
       }
-      delete data.pendingTransactions.restoredTransactions;
 
       const usedPendingIds = new Set();
       ensurePendingTransactionIds(
@@ -315,16 +386,6 @@ class pendingTransactionsStore {
           usedPendingIds,
         );
       });
-
-      const pendingObjHasValues =
-        Object.values(data.pendingTransactions).length > 0;
-      const deletedObjHasValues =
-        Object.values(data.deletedTransactions).length > 0;
-      if (!pendingObjHasValues || !deletedObjHasValues) {
-        throw new Error(
-          "file must contain pending data and deleted data arrays",
-        );
-      }
 
       console.log(`${file.name} loaded`);
 
@@ -366,65 +427,30 @@ class pendingTransactionsStore {
   }
 
   removePayment(id) {
+    const payments = this.#dataStore.pendingTransactions.previousPayments;
+    const index = this.#findPendingIndex(id, payments, "payment");
     const deletionReason = getDeletionReason();
-    const index =
-      this.#dataStore.pendingTransactions.previousPayments.findIndex(
-        (payment) => payment.Pending_ID === id,
-      );
-
-    if (index === -1) {
-      throw new Error(`Payment with ID ${id} not found in pending payments`);
-    }
-    const [payment] =
-      this.#dataStore.pendingTransactions.previousPayments.splice(index, 1);
-    ensurePendingTransactionId(
-      payment,
-      new Set(
-        this.#dataStore.pendingTransactions.previousPayments
-          .map((transaction) => transaction.Pending_ID)
-          .filter(Boolean),
-      ),
-    );
-    const deletedTransactionInfo = archiveDeletedData(
+    const payment = this.#extractPendingTransaction(index, payments);
+    this.#archiveDeletedTransaction(
       "payment",
       payment,
       deletionReason,
     );
-    this.#dataStore.deletedTransactions.payments.push(deletedTransactionInfo);
-    this.#setLimit();
     console.log("payment deleted. It will reflect in the next day");
 
     return payment;
   }
 
   removePosting(id) {
+    const postings = this.#dataStore.pendingTransactions.previousPostings;
+    const index = this.#findPendingIndex(id, postings, "posting");
     const deletionReason = getDeletionReason();
-    const index =
-      this.#dataStore.pendingTransactions.previousPostings.findIndex(
-        (posting) => posting.Pending_ID === id,
-      );
-
-    if (index === -1) {
-      throw new Error(`Posting with ID ${id} not found in pending postings`);
-    }
-    const [posting] =
-      this.#dataStore.pendingTransactions.previousPostings.splice(index, 1);
-
-    ensurePendingTransactionId(
-      posting,
-      new Set(
-        this.#dataStore.pendingTransactions.previousPostings
-          .map((transaction) => transaction.Pending_ID)
-          .filter(Boolean),
-      ),
-    );
-    const deletedTransactionInfo = archiveDeletedData(
+    const posting = this.#extractPendingTransaction(index, postings);
+    this.#archiveDeletedTransaction(
       "posting",
       posting,
       deletionReason,
     );
-    this.#dataStore.deletedTransactions.postings.push(deletedTransactionInfo);
-    this.#setLimit();
     console.log("Posting deleted. It will reflect in the next day");
     return posting;
   }
@@ -443,35 +469,13 @@ class pendingTransactionsStore {
       );
     }
 
-    const transactionIndex = deletedGroup.findIndex(
-      (transaction) => transaction.Deletion_ID === id,
-    );
-    if (transactionIndex === -1) {
-      throw new Error(`Transaction with ID ${id} not found in ${group}`);
-    }
+    const transactionIndex = this.#findDeletedIndex(id, deletedGroup, group);
     const transactionToRestore = deletedGroup[transactionIndex];
-    const expectedType = group === "payments" ? "payment" : "posting";
-    if (transactionToRestore.Transaction_type !== expectedType) {
-      throw new Error(
-        `Transaction type mismatch for ID ${id} in group ${group}`,
-      );
-    }
+    this.#validateRestorationType(transactionToRestore, id, group);
     const restorationReason = getRestoredReason();
     const [restoredTransaction] = deletedGroup.splice(transactionIndex, 1);
     restoredTransaction.Restoration_reason = restorationReason;
     restoredTransaction.Restored_on = new Date().toLocaleDateString();
-
-    ensureMissingPendingTransactionId(
-      restoredTransaction.Transaction,
-      new Set(
-        [
-          ...this.#dataStore.pendingTransactions.previousPayments,
-          ...this.#dataStore.pendingTransactions.previousPostings,
-        ]
-          .map((transaction) => transaction.Pending_ID)
-          .filter(Boolean),
-      ),
-    );
 
     if (!Array.isArray(this.#dataStore.restoredTransactions)) {
       this.#dataStore.restoredTransactions = [];
@@ -479,15 +483,7 @@ class pendingTransactionsStore {
     try {
       this.#dataStore.restoredTransactions.push(restoredTransaction);
 
-      if (group === "payments") {
-        this.#dataStore.pendingTransactions.previousPayments.push(
-          restoredTransaction.Transaction,
-        );
-      } else {
-        this.#dataStore.pendingTransactions.previousPostings.push(
-          restoredTransaction.Transaction,
-        );
-      }
+      this.#addRestoredTransactionToPending(restoredTransaction, group);
     } catch (error) {
       const restoredIndex =
         this.#dataStore.restoredTransactions.indexOf(restoredTransaction);
@@ -495,8 +491,10 @@ class pendingTransactionsStore {
       if (restoredIndex !== -1) {
         this.#dataStore.restoredTransactions.splice(restoredIndex, 1);
       }
-
+      delete restoredTransaction.Restoration_reason;
+      delete restoredTransaction.Restored_on;
       deletedGroup.splice(transactionIndex, 0, restoredTransaction);
+
       throw error;
     }
 
@@ -723,12 +721,12 @@ class ReconciliationSession {
     return result;
   }
 
-  removePosting(index) {
-    return this.#store.removePosting(index);
+  removePosting(id) {
+    return this.#store.removePosting(id);
   }
 
-  removePayment(index) {
-    return this.#store.removePayment(index);
+  removePayment(id) {
+    return this.#store.removePayment(id);
   }
   restoreDeletedTransaction(id, group) {
     return this.#store.restoreDeletedTransaction(id, group);
@@ -960,8 +958,8 @@ document.addEventListener("click", async (e) => {
   const downloadResultButton = target.closest('[data-download="results"]');
 
   if (downloadResultButton) {
-    appState.reconcilliationData.save();
-    appState.resultsWorkBook.save();
+    await appState.reconcilliationData.save();
+    await appState.resultsWorkBook.save();
   }
 
   const uploadOutputButton = target.closest('[data-upload="output"]');
