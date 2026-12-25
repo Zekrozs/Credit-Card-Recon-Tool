@@ -62,6 +62,11 @@ The pending store keeps at most 50 entries in each deleted transaction group. It
 
 The `pendingTransactions` deletion/restoration functionality currently exists in the JavaScript classes, but there are no page controls for deleting or restoring individual transactions.
 
+Deleted archive records keep both identifiers: `Deletion_ID` identifies the
+archive entry, while `Transaction.Pending_ID` identifies the original pending
+transaction. Restoring a deleted entry puts the original `Transaction` object,
+with the same `Pending_ID`, back into the active pending array.
+
 ### Exports reconciliation results
 
 The app appends one worksheet for each reconciled date to an existing Excel workbook. The worksheet has:
@@ -115,8 +120,18 @@ The pending JSON file must contain:
 ```json
 {
   "pendingTransactions": {
-    "previousPayments": [],
-    "previousPostings": [],
+    "previousPayments": [
+      {
+        "Pending_ID": "generated UUID",
+        "Transaction Amount": 125
+      }
+    ],
+    "previousPostings": [
+      {
+        "Pending_ID": "generated UUID",
+        "PRINT_CASHIER_CREDIT": 125
+      }
+    ],
     "restoredTransactions": []
   },
   "deletedTransactions": {
@@ -127,6 +142,12 @@ The pending JSON file must contain:
 ```
 
 An existing `restoredTransactions` array is also used if present.
+
+Pending payment and posting rows are assigned a `Pending_ID` (UUID) in active
+pending state. Loading an older pending file adds missing IDs automatically;
+restored and deleted archive records retain the same ID carried by their
+transaction. Unmatched rows export the `Pending_ID` in their corresponding
+payment or journal column group.
 
 ## Running the app
 
