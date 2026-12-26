@@ -34,11 +34,12 @@ function excelSerialToDate(serialDate) {
 }
 
 function toDateKey(value) {
-  const date = value instanceof Date ? value : new Date(value);
-
-  if (Number.isNaN(date.getTime())) {
+  if (value === null || value === undefined) {
     return null;
   }
+
+  const date = value instanceof Date ? value : new Date(value);
+
   return [
     date.getFullYear(),
     String(date.getMonth() + 1).padStart(2, "0"),
@@ -431,11 +432,7 @@ class pendingTransactionsStore {
     const index = this.#findPendingIndex(id, payments, "payment");
     const deletionReason = getDeletionReason();
     const payment = this.#extractPendingTransaction(index, payments);
-    this.#archiveDeletedTransaction(
-      "payment",
-      payment,
-      deletionReason,
-    );
+    this.#archiveDeletedTransaction("payment", payment, deletionReason);
     console.log("payment deleted. It will reflect in the next day");
 
     return payment;
@@ -446,11 +443,7 @@ class pendingTransactionsStore {
     const index = this.#findPendingIndex(id, postings, "posting");
     const deletionReason = getDeletionReason();
     const posting = this.#extractPendingTransaction(index, postings);
-    this.#archiveDeletedTransaction(
-      "posting",
-      posting,
-      deletionReason,
-    );
+    this.#archiveDeletedTransaction("posting", posting, deletionReason);
     console.log("Posting deleted. It will reflect in the next day");
     return posting;
   }
@@ -688,7 +681,7 @@ class ReconciliationSession {
     return new ReconciliationSession(journal, merchant, store, cardScheme);
   }
 
-  perform(paymentDate) {
+  reconcile(paymentDate) {
     const reconData = Workbook.getTransactions(
       this.#journal,
       this.#merchant,
@@ -848,6 +841,134 @@ class ExcelExporter {
   }
 }
 
+class view {
+  bindViewPendingTrnsactions(handler) {
+    const pendingTransactionsBtn = document.getElementById("view-pending");
+    pendingTransactionsBtn.addEventListener("click", handler);
+  }
+
+  reshapePendingTransactions(payments, postings) {
+    if (!Array.isArray(payments) || !Array.isArray(postings)) {
+      throw new Error("Invalid input: payments and postings must be arrays");
+    }
+    return {
+      reshapedPaymentsForView: payments.map((payment) => {
+        return {
+          "Payment Date":
+            toDateKey(
+              excelSerialToDate(payment["Transaction Date DD:MM:YYYY"]),
+            ) ?? "no date",
+          "Card Number": payment["Card Number"],
+          "Transaction Amount": payment["Transaction Amount"],
+          "Authorization Code": payment["Authorization Code"],
+          Channel: payment.Channel,
+        };
+      }),
+      reshapedPostingsForView: postings.map((posting) => {
+        return {
+          Reference: posting.REFERENCE ?? "no reference provided",
+          Code: posting["TRX_DESC"],
+          "Posting Date": toDateKey(posting["BUSINESS_DATE"]),
+          Amount: posting["PRINT_CASHIER_CREDIT"],
+        };
+      }),
+    };
+  }
+
+  createPendingTableItems(previousPayments, previousPostings) {
+    const reshapedData = this.reshapePendingTransactions(
+      previousPayments,
+      previousPostings,
+    );
+    const reshapedPayments = reshapedData.reshapedPaymentsForView;
+    const reshapedPostings = reshapedData.reshapedPostingsForView;
+    const paymentsTable = document.getElementById("payments-table");
+    const postingsTable = document.getElementById("postings-table");
+
+    const paymentHeaders = {
+      date: "Payment date",
+      cardNumber: "Card number",
+      amount: "Amount",
+      AuthorizationCode: "Authorization code",
+      channel: "Channel",
+    };
+
+    const postingHeaders = {
+      reference: "Reference",
+      code: "Transaction code",
+      date: "posting date",
+      amount: "Amount",
+    };
+
+    const fragmentForPaymentTable = document.createDocumentFragment();
+    const fragmentForPostingTable = document.createDocumentFragment();
+
+    Object.values(paymentHeaders).forEach((value) => {
+      const header = document.createElement("th");
+      header.classList.add(".header");
+      header.textContent = value;
+
+      fragmentForPaymentTable.appendChild(header);
+    });
+
+    reshapedPayments.forEach((payment) => {
+      const row = document.createElement("tr");
+      row.classList.add(".table-row");
+      const data = Object.values(payment);
+      data.forEach((value) => {
+        const rowDataElement = document.createElement("td");
+        rowDataElement.classList.add(".table-data");
+        rowDataElement.textContent = value;
+        row.appendChild(rowDataElement);
+      });
+      fragmentForPaymentTable.appendChild(row);
+    });
+
+    Object.values(postingHeaders).forEach((value) => {
+      const header = document.createElement("th");
+      header.classList.add(".header");
+      header.textContent = value;
+
+      fragmentForPostingTable.appendChild(header);
+    });
+
+    reshapedPostings.forEach((posting) => {
+      const row = document.createElement("tr");
+      row.classList.add(".table-row");
+      const data = Object.values(posting);
+      data.forEach((value) => {
+        const rowDataElement = document.createElement("td");
+        rowDataElement.classList.add(".table-data");
+        rowDataElement.textContent = value;
+        row.appendChild(rowDataElement);
+      });
+      fragmentForPostingTable.appendChild(row);
+    });
+
+    paymentsTable.replaceChildren(fragmentForPaymentTable);
+    postingsTable.replaceChildren(fragmentForPostingTable);
+    document.querySelector("#pending-transactions-container").showModal();
+  }
+}
+
+class reconciliationController {
+  constructor(view) {
+    this.view = view;
+  }
+
+  initialize() {
+    this.view.bindViewPendingTrnsactions(() =>
+      this.view.createPendingTableItems(
+        appState.results.unmatchingPayments,
+        appState.results.unmatchingJournal,
+      ),
+    );
+  }
+}
+
+const controller = new reconciliationController(new view());
+controller.initialize();
+
 async function getWorkBooks() {
   const Journal = await Workbook.create("./excel/Journal.xlsx"); //will be uploaded by user later
   const Merchant = await Workbook.create("./excel/Merchant September.xlsx"); //will be uploaded by user later
@@ -942,7 +1063,7 @@ document.addEventListener("click", async (e) => {
     if (!checkedDate) {
       throw new Error("Please select a reconciliation date");
     }
-    appState.results = appState.reconcilliationData.perform(
+    appState.results = appState.reconcilliationData.reconcile(
       checkedDate.dataset.excelSerial,
     );
     appState.resultsWorkBook.appendResult(
