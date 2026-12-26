@@ -21,9 +21,22 @@
     </button>
     <button data-select="date">Reconcile one day</button>
     <button data-download="results">finish and download</button>
+        <button id="view-pending">view pwnding transactions</button>
   </body>
   <dialog id="select-recon-date">
     <div id="list-container"></div>
     <button data-action="confirm">Confirm and Reconcile</button>
+  </dialog>
+  <dialog id="pending-transactions-container">
+    <h1>Pending Transactions</h1>
+    <section id="payments-container">
+      <h2>Payments</h2>
+      <table id="payments-table"></table>
+    </section>
+    <section id="postings-container">
+      <h2>Postings</h2>
+      <table id="postings-table" ></table>
+    </section>
+    <button id="close-pending-dialog">Close</button>
   </dialog>
 </html>
