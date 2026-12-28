@@ -734,6 +734,14 @@ class ReconciliationSession {
   getSessionType() {
     return this.#cardScheme;
   }
+
+  getPayments() {
+    return this.#store.getPayments();
+  }
+
+  getPostings() {
+    return this.#store.getPostings();
+  }
 }
 
 class ExcelExporter {
@@ -847,106 +855,60 @@ class view {
     pendingTransactionsBtn.addEventListener("click", handler);
   }
 
-  reshapePendingTransactions(payments, postings) {
-    if (!Array.isArray(payments) || !Array.isArray(postings)) {
-      throw new Error("Invalid input: payments and postings must be arrays");
-    }
-    return {
-      reshapedPaymentsForView: payments.map((payment) => {
-        return {
-          "Payment Date":
-            toDateKey(
-              excelSerialToDate(payment["Transaction Date DD:MM:YYYY"]),
-            ) ?? "no date",
-          "Card Number": payment["Card Number"],
-          "Transaction Amount": payment["Transaction Amount"],
-          "Authorization Code": payment["Authorization Code"],
-          Channel: payment.Channel,
-        };
-      }),
-      reshapedPostingsForView: postings.map((posting) => {
-        return {
-          Reference: posting.REFERENCE ?? "no reference provided",
-          Code: posting["TRX_DESC"],
-          "Posting Date": toDateKey(posting["BUSINESS_DATE"]),
-          Amount: posting["PRINT_CASHIER_CREDIT"],
-        };
-      }),
-    };
+  reshapePendingTransactions(payments, postings) {}
+
+  createPendingTable(columns, transactions) {
+    const headerRow = document.createElement("tr");
+    const fragment = document.createDocumentFragment();
+    columns.forEach(({ lable }) => {
+      const header = document.createElement("th");
+      header.textContent = lable;
+      header.classList.add("header");
+      headerRow.appendChild(header);
+    });
+
+    transactions.forEach((transaction) => {
+      const row = document.createElement("tr");
+      row.classList.add("table-row");
+      columns.forEach(({ key }) => {
+        const cell = document.createElement("td");
+        cell.classList.add("table-cell");
+        cell.textContent = transaction[key];
+        row.appendChild(cell);
+      });
+      fragment.appendChild(row);
+    });
+    fragment.prepend(headerRow);
+    return fragment;
   }
 
-  createPendingTableItems(previousPayments, previousPostings) {
-    const reshapedData = this.reshapePendingTransactions(
-      previousPayments,
-      previousPostings,
-    );
-    const reshapedPayments = reshapedData.reshapedPaymentsForView;
-    const reshapedPostings = reshapedData.reshapedPostingsForView;
-    const paymentsTable = document.getElementById("payments-table");
-    const postingsTable = document.getElementById("postings-table");
+  renderPendingTable(group, transactions) {
+    let table;
+    let fragment;
+    let columns;
 
-    const paymentHeaders = {
-      date: "Payment date",
-      cardNumber: "Card number",
-      amount: "Amount",
-      AuthorizationCode: "Authorization code",
-      channel: "Channel",
-    };
+    if (group === "pendingPayments") {
+      table = document.getElementById("payments-table");
+      columns = [
+        { key: "Transaction Date DD:MM:YYYY", lable: "Payment date" },
+        { key: "Card Number", lable: "Card number" },
+        { key: "Transaction Amount", lable: "Amount" },
+        { key: "Authorization Code", lable: "Authorization Code" },
+        { key: "Channel", lable: "Channel" },
+      ];
+      fragment = this.createPendingTable(columns, transactions);
+    } else if (group === "pendingPostings") {
+      table = document.getElementById("postings-table");
+      columns = [
+        { key: "REFERENCE", lable: "Reference" },
+        { key: "TRX_DESC", lable: "Code" },
+        { key: "BUSINESS_DATE", lable: "Posting date" },
+        { key: "PRINT_CASHIER_CREDIT", lable: "Amount" },
+      ];
+      fragment = this.createPendingTable(columns, transactions);
+    }
 
-    const postingHeaders = {
-      reference: "Reference",
-      code: "Transaction code",
-      date: "posting date",
-      amount: "Amount",
-    };
-
-    const fragmentForPaymentTable = document.createDocumentFragment();
-    const fragmentForPostingTable = document.createDocumentFragment();
-
-    Object.values(paymentHeaders).forEach((value) => {
-      const header = document.createElement("th");
-      header.classList.add(".header");
-      header.textContent = value;
-
-      fragmentForPaymentTable.appendChild(header);
-    });
-
-    reshapedPayments.forEach((payment) => {
-      const row = document.createElement("tr");
-      row.classList.add(".table-row");
-      const data = Object.values(payment);
-      data.forEach((value) => {
-        const rowDataElement = document.createElement("td");
-        rowDataElement.classList.add(".table-data");
-        rowDataElement.textContent = value;
-        row.appendChild(rowDataElement);
-      });
-      fragmentForPaymentTable.appendChild(row);
-    });
-
-    Object.values(postingHeaders).forEach((value) => {
-      const header = document.createElement("th");
-      header.classList.add(".header");
-      header.textContent = value;
-
-      fragmentForPostingTable.appendChild(header);
-    });
-
-    reshapedPostings.forEach((posting) => {
-      const row = document.createElement("tr");
-      row.classList.add(".table-row");
-      const data = Object.values(posting);
-      data.forEach((value) => {
-        const rowDataElement = document.createElement("td");
-        rowDataElement.classList.add(".table-data");
-        rowDataElement.textContent = value;
-        row.appendChild(rowDataElement);
-      });
-      fragmentForPostingTable.appendChild(row);
-    });
-
-    paymentsTable.replaceChildren(fragmentForPaymentTable);
-    postingsTable.replaceChildren(fragmentForPostingTable);
+    table.replaceChildren(fragment);
     document.querySelector("#pending-transactions-container").showModal();
   }
 }
@@ -957,11 +919,16 @@ class reconciliationController {
   }
 
   initialize() {
-    this.view.bindViewPendingTrnsactions(() =>
-      this.view.createPendingTableItems(
-        appState.results.unmatchingPayments,
-        appState.results.unmatchingJournal,
-      ),
+    this.view.bindViewPendingTrnsactions(
+      () => {
+        this.view.renderPendingTable(
+          "pendingPayments",
+          appState.reconcilliationData.getPayments(),
+        )
+      this.view.renderPendingTable(
+        "pendingPostings",
+        appState.reconcilliationData.getPostings(),
+      )},
     );
   }
 }
