@@ -855,11 +855,25 @@ class view {
     pendingTransactionsBtn.addEventListener("click", handler);
   }
 
-  reshapePendingTransactions(payments, postings) {}
+  bindCloseModal(handler) {
+    const closeModalBtn = document.getElementById("close-pending-dialog");
+    closeModalBtn.addEventListener("click", handler);
+  }
 
-  createPendingTable(columns, transactions) {
+  closePendingModal() {
+    document.getElementById("pending-transactions-container").close();
+  }
+
+  createPendingTable(columns, transactions, group) {
+    if (!Array.isArray(transactions)) {
+      throw new Error("one or more pending transactions array is missing");
+    }
+
     const headerRow = document.createElement("tr");
     const fragment = document.createDocumentFragment();
+
+    let sortedTransactions;
+
     columns.forEach(({ lable }) => {
       const header = document.createElement("th");
       header.textContent = lable;
@@ -867,13 +881,30 @@ class view {
       headerRow.appendChild(header);
     });
 
-    transactions.forEach((transaction) => {
+    if (transactions.length === 0) {
+      const cell = document.createElement("td");
+      const row = document.createElement("tr");
+      cell.classList.add("empty-table");
+      cell.colSpan = columns.length;
+      cell.textContent = "No transactions Pending";
+      row.appendChild(cell);
+      fragment.appendChild(row);
+      fragment.prepend(headerRow);
+      return fragment;
+    }
+
+    group === "pendingPayments"
+      ? (sortedTransactions = sortPendingPayments(transactions))
+      : (sortedTransactions = sortPendingJournal(transactions));
+
+    sortedTransactions.forEach((transaction) => {
       const row = document.createElement("tr");
       row.classList.add("table-row");
-      columns.forEach(({ key }) => {
+      columns.forEach(({ key, format }) => {
         const cell = document.createElement("td");
         cell.classList.add("table-cell");
-        cell.textContent = transaction[key];
+        const dataFormat = format ? format(transaction[key]) : transaction[key];
+        cell.textContent = dataFormat;
         row.appendChild(cell);
       });
       fragment.appendChild(row);
@@ -890,25 +921,35 @@ class view {
     if (group === "pendingPayments") {
       table = document.getElementById("payments-table");
       columns = [
-        { key: "Transaction Date DD:MM:YYYY", lable: "Payment date" },
+        {
+          key: "Transaction Date DD:MM:YYYY",
+          lable: "Payment date",
+          format: (value) => toDateKey(excelSerialToDate(value)),
+        },
         { key: "Card Number", lable: "Card number" },
         { key: "Transaction Amount", lable: "Amount" },
         { key: "Authorization Code", lable: "Authorization Code" },
         { key: "Channel", lable: "Channel" },
       ];
-      fragment = this.createPendingTable(columns, transactions);
+      fragment = this.createPendingTable(columns, transactions, group);
     } else if (group === "pendingPostings") {
       table = document.getElementById("postings-table");
       columns = [
+        {
+          key: "BUSINESS_DATE",
+          lable: "Posting date",
+          format: (value) => toDateKey(value),
+        },
         { key: "REFERENCE", lable: "Reference" },
         { key: "TRX_DESC", lable: "Code" },
-        { key: "BUSINESS_DATE", lable: "Posting date" },
         { key: "PRINT_CASHIER_CREDIT", lable: "Amount" },
       ];
-      fragment = this.createPendingTable(columns, transactions);
+      fragment = this.createPendingTable(columns, transactions, group);
     }
 
     table.replaceChildren(fragment);
+  }
+  openPendingDialog() {
     document.querySelector("#pending-transactions-container").showModal();
   }
 }
@@ -919,17 +960,21 @@ class reconciliationController {
   }
 
   initialize() {
-    this.view.bindViewPendingTrnsactions(
-      () => {
-        this.view.renderPendingTable(
-          "pendingPayments",
-          appState.reconcilliationData.getPayments(),
-        )
-      this.view.renderPendingTable(
-        "pendingPostings",
-        appState.reconcilliationData.getPostings(),
-      )},
-    );
+    this.view.bindViewPendingTrnsactions(() => {
+      const session = this.requireSession();
+      this.view.renderPendingTable("pendingPayments", session.getPayments());
+      this.view.renderPendingTable("pendingPostings", session.getPostings());
+      this.view.openPendingDialog();
+    });
+
+    this.view.bindCloseModal(() => this.view.closePendingModal());
+  }
+
+  requireSession() {
+    if (!appState.reconcilliationData) {
+      throw new Error("no session is open");
+    }
+    return appState.reconcilliationData;
   }
 }
 
