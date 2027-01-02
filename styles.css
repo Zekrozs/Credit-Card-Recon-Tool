@@ -1,0 +1,98 @@
+/* ---------- Dialogs ---------- */
+
+#pending-transactions-container,
+#expanded-transaction-dialog {
+  width: fit-content;
+  min-width: min(700px, 90vw);
+  max-width: 90vw;
+  max-height: 85vh;
+  box-sizing: border-box;
+  padding: 24px;
+  overflow: auto; /* scroll inside the dialog when the content is too big */
+  border: 1px solid #ccc;
+  border-radius: 8px;
+  color: #222;
+  background-color: #fff;
+  font-family: system-ui, sans-serif;
+}
+
+#pending-transactions-container::backdrop,
+#expanded-transaction-dialog::backdrop {
+  background-color: rgb(0 0 0 / 40%);
+}
+
+#pending-transactions-container h1,
+#expanded-transaction-dialog h2 {
+  margin: 0 0 16px;
+  font-size: 22px;
+}
+
+#pending-transactions-container h2 {
+  margin: 0 0 8px;
+  font-size: 17px;
+}
+
+#pending-transactions-container section {
+  margin-bottom: 24px;
+}
+
+/* ---------- Tables ---------- */
+
+#pending-transactions-container table,
+#expanded-transaction-table {
+  width: 100%;
+  border-collapse: collapse; /* one shared line between cells, no gaps */
+  font-size: 14px;
+  font-variant-numeric: tabular-nums; /* equal-width digits line up */
+}
+
+#pending-transactions-container :is(th, td),
+#expanded-transaction-table :is(th, td) {
+  padding: 8px 12px;
+  border-bottom: 1px solid #ddd;
+  text-align: center;
+  white-space: nowrap;
+}
+
+#pending-transactions-container th,
+#expanded-transaction-table th {
+  background-color: #f3f3f3;
+  font-weight: 600;
+}
+
+/* These rows open the details dialog when clicked */
+#pending-transactions-container .table-row {
+  cursor: pointer;
+}
+
+#pending-transactions-container .table-row:hover {
+  background-color: #f7f7f7;
+}
+
+#pending-transactions-container .empty-table {
+  padding: 20px;
+  color: #666;
+}
+
+/* ---------- Close buttons ---------- */
+
+#close-pending-dialog,
+#close-expanded-dialog {
+  padding: 8px 16px;
+  border: 1px solid #bbb;
+  border-radius: 4px;
+  color: #222;
+  background-color: #fff;
+  font: inherit;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+#close-expanded-dialog {
+  margin-top: 16px;
+}
+
+#close-pending-dialog:hover,
+#close-expanded-dialog:hover {
+  background-color: #f3f3f3;
+}

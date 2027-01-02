@@ -47,6 +47,52 @@ function toDateKey(value) {
   ].join("-");
 }
 
+// Excel stores a time as a fraction of a day: 0.5 is 12:00
+function excelTimeToText(value) {
+  const fraction = Number(value);
+
+  if (!Number.isFinite(fraction)) {
+    return value;
+  }
+
+  const totalSeconds = Math.round(fraction * 24 * 60 * 60);
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+
+  return `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}`;
+}
+
+// BUSINESS_TIME is not listed because it is already stored as "HH:MM" text
+const DETAIL_FORMATTERS = {
+  "Transaction Date DD:MM:YYYY": (value) => toDateKey(excelSerialToDate(value)),
+  "Posting Date DD:MM:YYYY": (value) => toDateKey(excelSerialToDate(value)),
+  "Transaction Time": excelTimeToText,
+  BUSINESS_DATE: toDateKey,
+};
+
+// Payment columns shown first in the details dialog, in this order
+const PAYMENT_DETAIL_ORDER = [
+  "Terminal ID",
+  "Merchant ID",
+  "Account Number",
+  "Card Type",
+  "Transaction Date DD:MM:YYYY",
+  "Transaction Time",
+  "Card Number",
+  "Transaction Amount",
+  "Posting Date DD:MM:YYYY",
+  "RRN",
+  "Authorization Code",
+];
+
+function getOrderedDetailKeys(transaction) {
+  const allKeys = Object.keys(transaction);
+  const firstKeys = PAYMENT_DETAIL_ORDER.filter((key) => allKeys.includes(key));
+  const remainingKeys = allKeys.filter((key) => !firstKeys.includes(key));
+
+  return [...firstKeys, ...remainingKeys];
+}
+
 function compareMatchingAmounts(a, b) {
   return a.payment["Transaction Amount"] - b.payment["Transaction Amount"];
 }
@@ -408,6 +454,19 @@ class pendingTransactionsStore {
     );
   }
 
+  getTransactionByPendingId(id, group) {
+    let data;
+
+    if (group === "pendingPayments") {
+      data = this.#dataStore.pendingTransactions.previousPayments;
+    } else {
+      data = this.#dataStore.pendingTransactions.previousPostings;
+    }
+    const index = this.#findPendingIndex(id, data, group);
+
+    return structuredClone(data[index]);
+  }
+
   update(result) {
     this.#dataStore.pendingTransactions.previousPayments = [
       ...result.unmatchingPayments,
@@ -714,6 +773,10 @@ class ReconciliationSession {
     return result;
   }
 
+  getTransactionByPendingId(id, group) {
+   return this.#store.getTransactionByPendingId(id, group);
+  }
+
   removePosting(id) {
     return this.#store.removePosting(id);
   }
@@ -855,9 +918,46 @@ class view {
     pendingTransactionsBtn.addEventListener("click", handler);
   }
 
+   createExpandedRow(transaction) {
+    const fragment = document.createDocumentFragment();
+    const headerRow = document.createElement("tr");
+    const dataRow = document.createElement("tr");
+    for (const key of getOrderedDetailKeys(transaction)) {
+      const headerCell = document.createElement("th");
+      const cell = document.createElement("td");
+      headerCell.textContent = key;
+      const format = DETAIL_FORMATTERS[key];
+      cell.textContent = format ? format(transaction[key]) : transaction[key];
+      headerRow.appendChild(headerCell);
+      dataRow.appendChild(cell);
+    }
+    fragment.prepend(headerRow);
+    fragment.appendChild(dataRow);
+    return fragment;
+  }
+
+   renderExpandedRow(transaction) {
+    const fragment = this.createExpandedRow(transaction);
+    const expandedTable = document.querySelector("#expanded-transaction-table");
+    expandedTable.replaceChildren(fragment);
+  }
+
+   openExpandedDialog() {
+    document.querySelector("#expanded-transaction-dialog").showModal();
+  }
+
+   closeExpandedDialog() {
+    document.querySelector("#expanded-transaction-dialog").close();
+  }
+
   bindCloseModal(handler) {
     const closeModalBtn = document.getElementById("close-pending-dialog");
     closeModalBtn.addEventListener("click", handler);
+  }
+
+  bindCloseExpandedDialog(handler) {
+    const closeExpandedBtn = document.getElementById("close-expanded-dialog");
+    closeExpandedBtn.addEventListener("click", handler);
   }
 
   closePendingModal() {
@@ -900,6 +1000,9 @@ class view {
     sortedTransactions.forEach((transaction) => {
       const row = document.createElement("tr");
       row.classList.add("table-row");
+      row.dataset.row = "expandable";
+      row.dataset.id = transaction.Pending_ID;
+      row.dataset.group = group;
       columns.forEach(({ key, format }) => {
         const cell = document.createElement("td");
         cell.classList.add("table-cell");
@@ -923,7 +1026,7 @@ class view {
       columns = [
         {
           key: "Transaction Date DD:MM:YYYY",
-          lable: "Payment date",
+          lable: "Transaction date",
           format: (value) => toDateKey(excelSerialToDate(value)),
         },
         { key: "Card Number", lable: "Card number" },
@@ -968,6 +1071,7 @@ class reconciliationController {
     });
 
     this.view.bindCloseModal(() => this.view.closePendingModal());
+    this.view.bindCloseExpandedDialog(() => this.view.closeExpandedDialog());
   }
 
   requireSession() {
@@ -1125,5 +1229,19 @@ document.addEventListener("click", async (e) => {
         console.error(error.message);
       }
     }
+  }
+
+  const expandRow = target.closest('[data-row="expandable"]');
+
+  if (expandRow) {
+    const transactionId = expandRow.dataset.id;
+    const transactionGroup = expandRow.dataset.group;
+    const transaction = appState.reconcilliationData.getTransactionByPendingId(
+      transactionId,
+      transactionGroup,
+    );
+
+    controller.view.renderExpandedRow(transaction)
+    controller.view.openExpandedDialog()
   }
 });
